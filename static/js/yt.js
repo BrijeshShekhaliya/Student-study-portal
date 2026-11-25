@@ -6,6 +6,7 @@
 
   const fallbackState = { id: null, meta: {}, mode: 'none', playing: false, time: 0, duration: 0 };
   const pendingListeners = [];
+  let pendingOpen = null;
   const undo = [];                                           // everything this page attached outside its own markup
 
   const S = new Proxy({}, {
@@ -36,15 +37,13 @@
       if (prop === 'open') {
         return (id, meta, opts = {}) => {
           if (window.StudyPlayer && typeof window.StudyPlayer.open === 'function') {
+            pendingOpen = null;
             return window.StudyPlayer.open(id, meta, opts);
           }
           fallbackState.id = id;
-          fallbackState.mode = 'watch';
+          fallbackState.mode = opts && opts.stage ? 'watch' : 'mini';
           if (meta) fallbackState.meta = meta;
-          const targetUrl = `/youtube/?v=${encodeURIComponent(id)}${opts.list ? '&list=' + encodeURIComponent(opts.list) : ''}`;
-          if (location.pathname !== '/youtube/' || !location.search.includes(`v=${id}`)) {
-            location.href = targetUrl;
-          }
+          pendingOpen = { id, meta: meta || {}, opts };
           return false;
         };
       }
@@ -87,10 +86,15 @@
   });
 
   const flushListeners = () => {
-    if (window.StudyPlayer && pendingListeners.length) {
+    if (window.StudyPlayer) {
       while (pendingListeners.length) {
         const { name, fn } = pendingListeners.shift();
         undo.push(window.StudyPlayer.on(name, fn));
+      }
+      if (pendingOpen) {
+        const p = pendingOpen;
+        pendingOpen = null;
+        window.StudyPlayer.open(p.id, p.meta, p.opts);
       }
     }
   };
