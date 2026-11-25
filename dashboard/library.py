@@ -13,18 +13,23 @@ import xml.etree.ElementTree as ET
 from functools import lru_cache
 
 import requests
+from urllib3.util.retry import Retry
 
 log = logging.getLogger(__name__)
 
 GUTENBERG = "https://www.gutenberg.org"
+GUTENBERG_MIRROR = "https://gutenberg.pglaf.org"
+OPENLIBRARY = "https://openlibrary.org"
 UA = {"User-Agent": "StudentStudyPortal/1.0 (educational project; open data)"}
 BROWSER_UA = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+# Never auto-sleep on Retry-After headers (e.g. Gutenberg 503 maintenance sends Retry-After: 21600s)
+_NO_SLEEP_RETRY = Retry(total=0, connect=0, read=0, status=0, respect_retry_after_header=False)
 _session = requests.Session()
-_session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=1))
+_session.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=16, max_retries=_NO_SLEEP_RETRY))
 
 
 class LibraryError(Exception):
@@ -70,41 +75,89 @@ _ID = re.compile(r"/ebooks/(\d+)")
 PAGE_SIZE = 24
 
 
+def _search_gutenberg_opds(query, page):
+    params = {"start_index": (page - 1) * PAGE_SIZE + 1}
+    if query:
+        params["query"] = query
+    else:
+        params["sort_order"] = "downloads"
+    r = _session.get(f"{GUTENBERG}/ebooks/search.opds/", params=params, headers=UA, timeout=(3, 5))
+    r.raise_for_status()
+    root = ET.fromstring(r.content)
+    books = []
+    for entry in root.findall("a:entry", _NS):
+        ident = (entry.findtext("a:id", default="", namespaces=_NS) or "")
+        m = _ID.search(ident)
+        if not m:
+            continue  # "Authors" / "Subjects" shortcut rows
+        gid = int(m.group(1))
+        names = [n.text for n in entry.findall("a:author/a:name", _NS) if n.text]
+        summary = (entry.findtext("a:content", default="", namespaces=_NS) or "").strip()
+        books.append({
+            "id": gid,
+            "title": _tidy_title(entry.findtext("a:title", default="Untitled", namespaces=_NS)),
+            # the catalog puts the author line in <content> for most entries
+            "authors": ", ".join(_tidy_author(n) for n in (names or [summary]) if n)[:120],
+            "cover": f"{GUTENBERG}/cache/epub/{gid}/pg{gid}.cover.medium.jpg",
+        })
+    has_next = len(books) > PAGE_SIZE or any(link.get("rel") == "next" for link in root.findall("a:link", _NS))
+    return {"books": books[:PAGE_SIZE], "has_next": has_next}
+
+
+def _search_openlibrary_gutenberg(query, page):
+    """Fallback catalog via Open Library when Project Gutenberg's OPDS feed is unavailable."""
+    ol_query = f"{query} id_project_gutenberg:[* TO *]" if query else "id_project_gutenberg:[* TO *]"
+    params = {
+        "q": ol_query,
+        "page": page,
+        "limit": PAGE_SIZE + 4,
+        "fields": "key,title,author_name,cover_i,id_project_gutenberg",
+    }
+    if not query:
+        params["sort"] = "readinglog"
+    r = _session.get(f"{OPENLIBRARY}/search.json", params=params, headers=UA, timeout=(5, 7))
+    r.raise_for_status()
+    data = r.json()
+    books = []
+    seen = set()
+    for doc in data.get("docs") or []:
+        gids = [str(x) for x in (doc.get("id_project_gutenberg") or []) if str(x).isdigit()]
+        if not gids:
+            continue
+        gid = int(gids[0])
+        if gid in seen:
+            continue
+        seen.add(gid)
+        cover_i = doc.get("cover_i")
+        cover = f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else f"{GUTENBERG}/cache/epub/{gid}/pg{gid}.cover.medium.jpg"
+        authors = ", ".join(_tidy_author(a) for a in (doc.get("author_name") or [])[:3] if a)[:120]
+        books.append({
+            "id": gid,
+            "title": _tidy_title(doc.get("title") or "Untitled"),
+            "authors": authors,
+            "cover": cover,
+        })
+        if len(books) >= PAGE_SIZE:
+            break
+    num_found = int(data.get("numFound") or 0)
+    has_next = page * PAGE_SIZE < num_found and len(books) >= PAGE_SIZE // 2
+    return {"books": books, "has_next": has_next}
+
+
 def search_books(query="", page=1):
-    """Search Project Gutenberg. Empty query = most downloaded. Returns {'books': [...], 'has_next': bool}."""
+    """Search Project Gutenberg (with Open Library fallback). Empty query = most downloaded."""
     page = max(1, min(int(page or 1), 40))
     query = (query or "").strip()[:100]
 
     def make():
-        params = {"start_index": (page - 1) * PAGE_SIZE + 1}
-        if query:
-            params["query"] = query
-        else:
-            params["sort_order"] = "downloads"
         try:
-            r = _session.get(f"{GUTENBERG}/ebooks/search.opds/", params=params, headers=UA, timeout=9)
-            r.raise_for_status()
-            root = ET.fromstring(r.content)
-        except (requests.RequestException, ET.ParseError) as exc:
-            raise LibraryError(str(exc)) from exc
-        books = []
-        for entry in root.findall("a:entry", _NS):
-            ident = (entry.findtext("a:id", default="", namespaces=_NS) or "")
-            m = _ID.search(ident)
-            if not m:
-                continue  # "Authors" / "Subjects" shortcut rows
-            gid = int(m.group(1))
-            names = [n.text for n in entry.findall("a:author/a:name", _NS) if n.text]
-            summary = (entry.findtext("a:content", default="", namespaces=_NS) or "").strip()
-            books.append({
-                "id": gid,
-                "title": _tidy_title(entry.findtext("a:title", default="Untitled", namespaces=_NS)),
-                # the catalog puts the author line in <content> for most entries
-                "authors": ", ".join(_tidy_author(n) for n in (names or [summary]) if n)[:120],
-                "cover": f"{GUTENBERG}/cache/epub/{gid}/pg{gid}.cover.medium.jpg",
-            })
-        has_next = len(books) > PAGE_SIZE or any(link.get("rel") == "next" for link in root.findall("a:link", _NS))
-        return {"books": books[:PAGE_SIZE], "has_next": has_next}
+            return _search_gutenberg_opds(query, page)
+        except (requests.RequestException, ET.ParseError) as primary_exc:
+            log.warning("Gutenberg OPDS failed (%s), falling back to Open Library", primary_exc)
+            try:
+                return _search_openlibrary_gutenberg(query, page)
+            except (requests.RequestException, ValueError, KeyError) as fallback_exc:
+                raise LibraryError(str(fallback_exc)) from primary_exc
 
     return _cached(("books", query.lower(), page), 1800, make)
 
@@ -132,6 +185,8 @@ _TEXT_URLS = (
     GUTENBERG + "/cache/epub/{id}/pg{id}.txt",
     GUTENBERG + "/files/{id}/{id}-0.txt",
     GUTENBERG + "/ebooks/{id}.txt.utf-8",
+    GUTENBERG_MIRROR + "/cache/epub/{id}/pg{id}.txt",
+    GUTENBERG_MIRROR + "/files/{id}/{id}-0.txt",
 )
 _MAX_BYTES = 8 * 1024 * 1024
 
@@ -140,7 +195,7 @@ def _fetch_text(gid):
     last = None
     for pattern in _TEXT_URLS:
         try:
-            r = _session.get(pattern.format(id=gid), headers=UA, timeout=25, stream=True)
+            r = _session.get(pattern.format(id=gid), headers=UA, timeout=(4, 15), stream=True)
             if r.status_code != 200:
                 last = f"HTTP {r.status_code}"
                 continue

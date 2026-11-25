@@ -174,10 +174,16 @@ def _recommendations(user, pending_subjects):
     counts = Counter(pending_subjects)
     counts.update(Notes.objects.filter(user=user).values_list("subject", flat=True)[:50])
     subject = next((s for s, _ in counts.most_common() if s != "Other"), "")
-    books = library.search_books(SUBJECT_BOOKS.get(subject, ""), 1)["books"] if subject else []
-    picked = bool(books)
-    if not books:
-        books = library.search_books("", 1)["books"]
+    books, picked = [], False
+    try:
+        if subject:
+            books = library.search_books(SUBJECT_BOOKS.get(subject, ""), 1)["books"]
+            picked = bool(books)
+        if not books:
+            books = library.search_books("", 1)["books"]
+    except library.LibraryError:
+        logging.getLogger(__name__).warning("dashboard book recommendations unavailable", exc_info=True)
+        books, picked = [], False
     start = timezone.localdate().toordinal() % len(books) if books else 0
     return {
         "reco_subject": subject if picked else "",
@@ -418,8 +424,15 @@ def _youtube_context(request):
                 search_query, topic_label = t_query, t_label
                 break
     ctx = {"q": q, "topic": topic, "topic_label": topic_label, "topics": [(k, l) for k, l, _ in videos.TOPICS]}
-    results, error = videos.search_videos(search_query, max_results=24)
-    playlists = videos.playlist_search(search_query) if search_query else []
+    if search_query:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            vid_fut = pool.submit(videos.search_videos, search_query, 24)
+            pl_fut = pool.submit(videos.playlist_search, search_query)
+            results, error = vid_fut.result()
+            playlists = pl_fut.result()
+    else:
+        results, error = videos.search_videos("", max_results=24)
+        playlists = []
     return {**ctx, "results": results, "error": error, "items": _mix_results(results, playlists)}
 
 
@@ -622,7 +635,6 @@ def youtube_lexi(request):
 OPENLIBRARY_FIELDS = "key,title,author_name,cover_i,first_publish_year,number_of_pages_median,subject,ratings_average"
 
 
-@functools.lru_cache(maxsize=128)
 @student_required
 def books(request):
     q = _query(request)

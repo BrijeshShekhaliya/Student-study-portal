@@ -434,6 +434,7 @@
       return;
     }
 
+    if (e.defaultPrevented) return;
     if (form.hasAttribute('data-skeleton')) {
       const wrap = $('[data-skeleton-wrap]');
       const q = $('input[name=q]', form);
@@ -566,8 +567,11 @@
     try { cached = sessionStorage.getItem(ckey); } catch (e) { /* storage blocked */ }
     if (cached) { asyncRegion.innerHTML = cached; reveal(asyncRegion, false); }
     (async () => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 18000);
       try {
-        const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' });
+        const r = await fetch(u, { headers: { 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin', signal: ctl.signal });
+        clearTimeout(timer);
         if (r.redirected) { location.reload(); return; }       // session ended: let the server send us to login
         if (!r.ok) throw new Error(r.status);
         const html = await r.text();
@@ -576,6 +580,7 @@
         if (html !== cached) asyncRegion.innerHTML = html;
         reveal(asyncRegion, true, html === cached || !!cached);
       } catch (e) {
+        clearTimeout(timer);
         if (cached) { reveal(asyncRegion, true, true); toast('warning', 'Showing your last loaded data. Check your connection.'); }
         else fail();
       }

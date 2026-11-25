@@ -255,7 +255,7 @@
     minimize(false);
   }
   function minimize(fromHistory) {
-    if (!inWatch()) return;
+    if (el.watch.hidden && !root.classList.contains('watching')) return;
     SP.minimize();
     hideWatch();
     document.title = baseTitle;
@@ -805,15 +805,28 @@
 
   /* ------------------------------------------------------------------ search and topics without leaving the page */
   let loaded = lastListUrl || listUrl();
+  let listCtl = null, listSeq = 0;
+  const setTopProg = on => {
+    const p = document.getElementById('nprog');
+    if (!p) return;
+    if (on) { p.className = ''; void p.offsetWidth; p.className = 'run'; }
+    else { p.className = 'done'; setTimeout(() => { if (p.className === 'done') p.className = ''; }, 700); }
+  };
   async function loadList(url, push) {
     minimize(true);                                         // dock into mini player cleanly without overwriting state
+    if (listCtl) { try { listCtl.abort(); } catch (e) {} }
+    listCtl = new AbortController();
+    const mySeq = ++listSeq;
+    const timer = setTimeout(() => { try { listCtl.abort(); } catch (e) {} }, 15000);
+    setTopProg(true);
     el.results.classList.add('loading'); el.results.setAttribute('aria-busy', 'true');
     const u = new URL(url, location.origin);
     const cleanUrl = u.pathname + (u.search || '');
     lastListUrl = cleanUrl;
     const part = cleanUrl + (cleanUrl.includes('?') ? '&' : '?') + '_part=1';
     try {
-      const r = await fetch(part, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+      const r = await fetch(part, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }, signal: listCtl.signal });
+      if (mySeq !== listSeq) return;
       if (r.redirected) { location.href = cleanUrl; return; }
       if (!r.ok) throw new Error(r.status);
       el.results.innerHTML = await r.text();
@@ -824,10 +837,16 @@
       prepGrid();
       scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
     } catch (e) {
+      if (e && e.name === 'AbortError' && mySeq !== listSeq) return;
       console.warn('loadList error:', e);
+      el.results.innerHTML = '<div class="empty"><h3>Could not load videos</h3><p>The search took too long or failed. Please try again.</p></div>';
     } finally {
-      el.results.classList.remove('loading');
-      el.results.removeAttribute('aria-busy');
+      clearTimeout(timer);
+      if (mySeq === listSeq) {
+        el.results.classList.remove('loading');
+        el.results.removeAttribute('aria-busy');
+        setTopProg(false);
+      }
     }
   }
   function syncChrome(url) {
@@ -982,15 +1001,19 @@
   async function loadResults(url) {
     el.results.classList.add('loading'); el.results.setAttribute('aria-busy', 'true');
     const part = url + (url.includes('?') ? '&' : '?') + '_part=1';
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
     try {
-      const r = await fetch(part, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+      const r = await fetch(part, { credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }, signal: ctl.signal });
       if (!r.ok) throw new Error(r.status);
       el.results.innerHTML = await r.text();
       prepGrid();
     } catch (e) {
       el.results.innerHTML = '<div class="empty"><h3>Could not load videos</h3><p>Check your connection and try again.</p></div>';
+    } finally {
+      clearTimeout(timer);
+      el.results.classList.remove('loading'); el.results.removeAttribute('aria-busy');
     }
-    el.results.classList.remove('loading'); el.results.removeAttribute('aria-busy');
   }
   // Subscriber counts and channel pictures for the cards. The results show at once; these fill in a moment later (one request).
   function hydrateChannels() {

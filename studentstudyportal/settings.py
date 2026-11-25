@@ -237,7 +237,7 @@ SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
 from django.utils.csp import CSP  # noqa: E402
 SECURE_CSP = {
     "default-src": [CSP.SELF],
-    "script-src": [CSP.SELF, CSP.NONCE],
+    "script-src": [CSP.SELF, CSP.NONCE, "https://www.youtube.com", "https://s.ytimg.com"],
     "style-src": [CSP.SELF, CSP.UNSAFE_INLINE, "https://fonts.googleapis.com"],
     "font-src": [CSP.SELF, "https://fonts.gstatic.com", "https://cdn.jsdelivr.net", "data:"],   # jsdelivr: KaTeX maths fonts
     "img-src": [CSP.SELF, "data:", "https:"],

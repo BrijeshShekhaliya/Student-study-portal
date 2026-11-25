@@ -236,7 +236,7 @@
       if (!window.YT || !window.YT.Player) {
         if (typeof onFail === 'function') onFail();
       }
-    }, 4500);
+    }, 3000);
   }
 
   const fmt = t => {
@@ -1168,7 +1168,7 @@
       manifestCache.delete(id);
     } else {
       try {
-        const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
+        const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 3500);
         const r = await fetch(urlFor('streamUrl', id), { credentials: 'same-origin', signal: ctl.signal });
         clearTimeout(timer);
         if (r.ok) mf = await r.json();

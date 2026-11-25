@@ -13,12 +13,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
 import requests
+from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 
-# Connection-pooled session with browser-grade headers
+# Connection-pooled session with browser-grade headers and zero Retry-After sleeping
+_NO_SLEEP_RETRY = Retry(total=0, connect=0, read=0, status=0, respect_retry_after_header=False)
 _HTTP_SESSION = requests.Session()
-_HTTP_SESSION.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=32))
+_HTTP_SESSION.mount("https://", requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=32, max_retries=_NO_SLEEP_RETRY))
 _HTTP_SESSION.headers.update({
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "

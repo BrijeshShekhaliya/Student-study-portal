@@ -549,6 +549,33 @@ class LibraryTests(TestCase):
         self.assertContains(res, 'data-retry')
         self.assertContains(res, 'did not respond')
 
+    def test_books_search_falls_back_to_openlibrary_on_gutenberg_503(self):
+        from unittest import mock
+        from . import library
+        library._cache.clear()
+        gutenberg_503 = mock.Mock(status_code=503, headers={'Retry-After': '21600'}, content=b'')
+        gutenberg_503.raise_for_status.side_effect = __import__('requests').HTTPError('503')
+        ol_ok = mock.Mock(status_code=200)
+        ol_ok.raise_for_status.return_value = None
+        ol_ok.json.return_value = {
+            'numFound': 1,
+            'docs': [{'title': 'Pride and Prejudice', 'author_name': ['Jane Austen'], 'cover_i': 123, 'id_project_gutenberg': ['1342']}],
+        }
+        with mock.patch.object(library._session, 'get', side_effect=[gutenberg_503, ol_ok]):
+            res = library.search_books('austen', 1)
+        self.assertEqual(len(res['books']), 1)
+        self.assertEqual(res['books'][0]['id'], 1342)
+        self.assertIn('covers.openlibrary.org/b/id/123-M.jpg', res['books'][0]['cover'])
+        library._cache.clear()
+
+    def test_profile_part_survives_book_catalog_failure(self):
+        from unittest import mock
+        from .library import LibraryError
+        with mock.patch('dashboard.library.search_books', side_effect=LibraryError('down')):
+            res = self.client.get(reverse('profile') + '?_part=1')
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'Overall progress')
+
     def test_books_empty_search_state(self):
         from unittest import mock
         with mock.patch('dashboard.library.search_books', return_value={'books': [], 'has_next': False}):

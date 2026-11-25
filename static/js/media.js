@@ -2,6 +2,7 @@
 (() => {
   'use strict';
   const $ = (s, r = document) => r.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   // a cover or thumbnail that fails to load just disappears, leaving the title card behind it
   document.addEventListener('error', e => {
