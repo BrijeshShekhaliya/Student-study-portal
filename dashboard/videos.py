@@ -208,7 +208,7 @@ def _cache_results(key: str, results: List[Dict]) -> None:
     _VIDEO_CACHE[key] = results
 
 
-def _search_innertube(query: str, max_results: int = 12) -> List[Dict]:
+def _search_innertube(query: str, max_results: int = 12, timeout: float = 3.5) -> List[Dict]:
     """Queries YouTube's internal Innertube JSON search endpoint."""
     try:
         url = "https://www.youtube.com/youtubei/v1/search"
@@ -223,7 +223,7 @@ def _search_innertube(query: str, max_results: int = 12) -> List[Dict]:
             },
             "query": query,
         }
-        resp = _HTTP_SESSION.post(url, json=payload, timeout=3.8)
+        resp = _HTTP_SESSION.post(url, json=payload, timeout=timeout)
         if resp.status_code != 200:
             return []
 
@@ -919,7 +919,7 @@ def home_feed(limit: int = 24) -> List[Dict]:
         return _FEED["items"][:limit]
     queries = [t[2] for t in TOPICS[:8]]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        batches = list(pool.map(lambda q: _search_innertube(q, max_results=6), queries))
+        batches = list(pool.map(lambda q: _search_innertube(q, max_results=6, timeout=2.5), queries))
     seen, feed = set(), []
     for rank in range(6):
         for batch in batches:

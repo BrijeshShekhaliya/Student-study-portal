@@ -123,7 +123,13 @@
   };
   const listen = (t, ev, fn, o) => { t.addEventListener(ev, fn, o); undo.push(() => t.removeEventListener(ev, fn, o)); };
   window.PageCleanup = window.PageCleanup || [];
-  window.PageCleanup.push(() => { undo.splice(0).forEach(f => f()); });
+  window.PageCleanup.push(() => {
+    undo.splice(0).forEach(f => f());
+    if (S.mode === 'watch') {
+      if (S.playing) SP.minimize();
+      else SP.close(true);
+    }
+  });
   const spOn = (name, fn) => { undo.push(SP.on(name, fn)); };
   const myPath = location.pathname;
   const baseTitle = document.title;

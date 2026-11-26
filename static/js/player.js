@@ -266,6 +266,14 @@
   let tracking = 0;
   function place(animate) {
     if (state.mode === 'none') return;
+    if (state.mode === 'watch' && (!state.stage || !document.contains(state.stage))) {
+      if (state.playing) {
+        state.mode = 'mini';
+      } else {
+        api.close(true);
+        return;
+      }
+    }
     const watching = state.mode === 'watch' && state.stage && document.contains(state.stage);
     let x, y, w, h;
     if (watching) {
@@ -291,6 +299,14 @@
   }
   addEventListener('scroll', () => { if (state.mode === 'watch') place(false); }, { passive: true });
   addEventListener('resize', () => place(false));
+  document.addEventListener('pjax:load', () => {
+    if (state.mode === 'watch' && (!state.stage || !document.contains(state.stage))) {
+      if (state.playing) api.minimize();
+      else api.close(true);
+    } else if (state.mode !== 'none') {
+      place(false);
+    }
+  });
 
   /* ------------------------------------------------------------------ UI state */
   const setState = s => {
@@ -1333,13 +1349,18 @@
     },
     attach(stage) { if (state.mode === 'none') return; state.stage = stage; state.mode = 'watch'; place(false); track(900); },
     minimize() { if (state.mode === 'none') return; if (fsActive()) document.exitFullscreen(); state.mode = 'mini'; closeMenu(); place(true); save(); },
-    close() {
+    close(immediate = false) {
       if (fsActive()) document.exitFullscreen();
       teardown();
-      state.mode = 'none'; state.id = null; state.time = 0;
+      state.mode = 'none'; state.id = null; state.time = 0; state.stage = null;
       cancelAnimationFrame(tracking);
-      host.classList.add('gone');
-      setTimeout(() => { host.hidden = true; host.classList.remove('gone'); }, reduce ? 0 : 200);
+      if (immediate || reduce) {
+        host.hidden = true;
+        host.classList.remove('gone');
+      } else {
+        host.classList.add('gone');
+        setTimeout(() => { host.hidden = true; host.classList.remove('gone'); }, 200);
+      }
       try { sessionStorage.removeItem(KEY); } catch (e) { /* ignore */ }
       emit('closed');
     },

@@ -175,15 +175,19 @@ def _recommendations(user, pending_subjects):
     counts.update(Notes.objects.filter(user=user).values_list("subject", flat=True)[:50])
     subject = next((s for s, _ in counts.most_common() if s != "Other"), "")
     books, picked = [], False
+    mapped = SUBJECT_BOOKS.get(subject, "") if subject else ""
     try:
-        if subject:
-            books = library.search_books(SUBJECT_BOOKS.get(subject, ""), 1)["books"]
+        if mapped:
+            books = library.search_books(mapped, 1)["books"]
             picked = bool(books)
         if not books:
             books = library.search_books("", 1)["books"]
     except library.LibraryError:
         logging.getLogger(__name__).warning("dashboard book recommendations unavailable", exc_info=True)
-        books, picked = [], False
+        books = library.curated_books(mapped) if mapped else []
+        picked = bool(books)
+        if not books:
+            books = library.curated_books("")
     start = timezone.localdate().toordinal() % len(books) if books else 0
     return {
         "reco_subject": subject if picked else "",
@@ -653,8 +657,10 @@ def books(request):
     if not q and topic_query is None:
         latest = Homework.objects.filter(user=request.user, is_finished=False).only("subject").order_by("-id").first()
         if latest and page == 1:
-            search, recommended = latest.subject, True
-            ctx["subject"] = latest.subject
+            mapped_subj = SUBJECT_BOOKS.get(latest.subject, latest.subject)
+            if mapped_subj:
+                search, recommended = mapped_subj, True
+                ctx["subject"] = latest.subject
     try:
         data = library.search_books(search, page)
         if recommended and not data["books"]:

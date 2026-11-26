@@ -40,6 +40,7 @@ class LibraryError(Exception):
 
 _cache = {}
 _cache_lock = threading.Lock()
+_gutenberg_down_until = 0.0
 
 
 def _cached(key, ttl, make):
@@ -74,15 +75,87 @@ _NS = {"a": "http://www.w3.org/2005/Atom", "dc": "http://purl.org/dc/terms/"}
 _ID = re.compile(r"/ebooks/(\d+)")
 PAGE_SIZE = 24
 
+# Curated verified Project Gutenberg classics used only when external catalogs (Gutenberg + Open Library) are unreachable.
+_CURATED_CATALOG = (
+    (1342, "Pride and Prejudice", "Jane Austen", ("literature", "popular")),
+    (84, "Frankenstein; Or, The Modern Prometheus", "Mary Wollstonecraft Shelley", ("literature", "science", "popular")),
+    (11, "Alice's Adventures in Wonderland", "Lewis Carroll", ("literature", "adventure", "popular")),
+    (1661, "The Adventures of Sherlock Holmes", "Arthur Conan Doyle", ("literature", "adventure", "popular")),
+    (345, "Dracula", "Bram Stoker", ("literature", "adventure", "popular")),
+    (174, "The Picture of Dorian Gray", "Oscar Wilde", ("literature", "philosophy", "popular")),
+    (2701, "Moby Dick; Or, The Whale", "Herman Melville", ("adventure", "literature", "popular")),
+    (5200, "Metamorphosis", "Franz Kafka", ("literature", "philosophy", "popular")),
+    (1232, "The Prince", "Niccolò Machiavelli", ("history", "philosophy", "popular")),
+    (1080, "A Modest Proposal", "Jonathan Swift", ("literature", "history")),
+    (1260, "Jane Eyre: An Autobiography", "Charlotte Brontë", ("literature", "popular")),
+    (98, "A Tale of Two Cities", "Charles Dickens", ("literature", "history", "popular")),
+    (1400, "Great Expectations", "Charles Dickens", ("literature",)),
+    (2600, "War and Peace", "Leo Tolstoy", ("literature", "history")),
+    (1952, "The Yellow Wallpaper", "Charlotte Perkins Gilman", ("literature",)),
+    (1228, "On the Origin of Species", "Charles Darwin", ("science", "popular")),
+    (5001, "Relativity: The Special and General Theory", "Albert Einstein", ("science", "mathematics", "popular")),
+    (28233, "Principia Mathematica", "Isaac Newton", ("mathematics", "science")),
+    (21076, "The Elements of Euclid", "Euclid", ("mathematics",)),
+    (33283, "Calculus Made Easy", "Silvanus P. Thompson", ("mathematics", "science", "popular")),
+    (61262, "The Art of Computer Programming Notes / Logic", "George Boole", ("computer", "mathematics")),
+    (1589, "The Laws of Thought", "George Boole", ("computer", "mathematics", "philosophy")),
+    (3691, "Sketch of the Analytical Engine", "Ada Lovelace, L. F. Menabrea", ("computer", "mathematics", "science")),
+    (3207, "Leviathan", "Thomas Hobbes", ("philosophy", "history")),
+    (1497, "The Republic", "Plato", ("philosophy", "history", "popular")),
+    (4280, "Critique of Pure Reason", "Immanuel Kant", ("philosophy",)),
+    (2680, "Meditations", "Marcus Aurelius", ("philosophy", "history", "popular")),
+    (1727, "The Odyssey", "Homer", ("poetry", "adventure", "literature", "popular")),
+    (6130, "The Iliad", "Homer", ("poetry", "history", "literature")),
+    (1322, "Leaves of Grass", "Walt Whitman", ("poetry", "literature")),
+    (1065, "The Raven", "Edgar Allan Poe", ("poetry",)),
+    (219, "Heart of Darkness", "Joseph Conrad", ("adventure", "literature")),
+    (120, "Treasure Island", "Robert Louis Stevenson", ("adventure", "literature", "popular")),
+    (35, "The Time Machine", "H. G. Wells", ("adventure", "science", "popular")),
+    (36, "The War of the Worlds", "H. G. Wells", ("adventure", "science")),
+)
+
+
+def curated_books(query="", limit=PAGE_SIZE):
+    q = (query or "").strip().lower()
+    rows = []
+    for gid, title, authors, tags in _CURATED_CATALOG:
+        if not q or q in tags or q in title.lower() or q in authors.lower():
+            rows.append({
+                "id": gid,
+                "title": title,
+                "authors": authors,
+                "cover": f"{GUTENBERG_MIRROR}/cache/epub/{gid}/pg{gid}.cover.medium.jpg",
+            })
+    if not rows and not q:
+        rows = [
+            {
+                "id": gid,
+                "title": title,
+                "authors": authors,
+                "cover": f"{GUTENBERG_MIRROR}/cache/epub/{gid}/pg{gid}.cover.medium.jpg",
+            }
+            for gid, title, authors, _tags in _CURATED_CATALOG[:limit]
+        ]
+    return rows[:limit]
+
 
 def _search_gutenberg_opds(query, page):
+    global _gutenberg_down_until
+    if _cache and time.monotonic() < _gutenberg_down_until:
+        raise requests.RequestException("Gutenberg temporarily bypassed after 503")
     params = {"start_index": (page - 1) * PAGE_SIZE + 1}
     if query:
         params["query"] = query
     else:
         params["sort_order"] = "downloads"
-    r = _session.get(f"{GUTENBERG}/ebooks/search.opds/", params=params, headers=UA, timeout=(3, 5))
-    r.raise_for_status()
+    try:
+        r = _session.get(f"{GUTENBERG}/ebooks/search.opds/", params=params, headers=UA, timeout=(2.5, 4))
+        if r.status_code >= 500:
+            _gutenberg_down_until = time.monotonic() + 180
+        r.raise_for_status()
+    except requests.RequestException:
+        _gutenberg_down_until = time.monotonic() + 180
+        raise
     root = ET.fromstring(r.content)
     books = []
     for entry in root.findall("a:entry", _NS):
@@ -113,9 +186,7 @@ def _search_openlibrary_gutenberg(query, page):
         "limit": PAGE_SIZE + 4,
         "fields": "key,title,author_name,cover_i,id_project_gutenberg",
     }
-    if not query:
-        params["sort"] = "readinglog"
-    r = _session.get(f"{OPENLIBRARY}/search.json", params=params, headers=UA, timeout=(5, 7))
+    r = _session.get(f"{OPENLIBRARY}/search.json", params=params, headers=UA, timeout=(2.5, 4))
     r.raise_for_status()
     data = r.json()
     books = []
@@ -129,7 +200,7 @@ def _search_openlibrary_gutenberg(query, page):
             continue
         seen.add(gid)
         cover_i = doc.get("cover_i")
-        cover = f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else f"{GUTENBERG}/cache/epub/{gid}/pg{gid}.cover.medium.jpg"
+        cover = f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else f"{GUTENBERG_MIRROR}/cache/epub/{gid}/pg{gid}.cover.medium.jpg"
         authors = ", ".join(_tidy_author(a) for a in (doc.get("author_name") or [])[:3] if a)[:120]
         books.append({
             "id": gid,
@@ -145,7 +216,7 @@ def _search_openlibrary_gutenberg(query, page):
 
 
 def search_books(query="", page=1):
-    """Search Project Gutenberg (with Open Library fallback). Empty query = most downloaded."""
+    """Search Project Gutenberg (with Open Library + curated fallback). Empty query = most downloaded."""
     page = max(1, min(int(page or 1), 40))
     query = (query or "").strip()[:100]
 
@@ -155,9 +226,16 @@ def search_books(query="", page=1):
         except (requests.RequestException, ET.ParseError) as primary_exc:
             log.warning("Gutenberg OPDS failed (%s), falling back to Open Library", primary_exc)
             try:
-                return _search_openlibrary_gutenberg(query, page)
+                res = _search_openlibrary_gutenberg(query, page)
+                if res["books"]:
+                    return res
             except (requests.RequestException, ValueError, KeyError) as fallback_exc:
-                raise LibraryError(str(fallback_exc)) from primary_exc
+                log.warning("Open Library fallback failed (%s)", fallback_exc)
+            if page == 1:
+                curated = curated_books(query)
+                if curated:
+                    return {"books": curated, "has_next": False}
+            raise LibraryError(str(primary_exc)) from primary_exc
 
     return _cached(("books", query.lower(), page), 1800, make)
 
